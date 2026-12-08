@@ -104,28 +104,52 @@ end tell
 delay 0.5
 tell application "System Events" to keystroke "v" using command down
 delay 1
-tell application "Google Chrome" to execute (active tab of front window) javascript "var b=document.querySelector('[data-testid=send-button]'); b ? b.click() : 'NO_BUTTON'"
+tell application "System Events" to keystroke return
 AS
 ```
 
-Verify the text landed before clicking send — check `document.querySelector('#prompt-textarea').innerText.trim().length > 0`. Then verify it actually sent: within a few seconds the URL should change to `https://chatgpt.com/c/<uuid>` and the composer should be empty. If the text is still sitting in the composer, retry the send click.
+**Send with the keyboard (Return), not `element.click()`** — ChatGPT's send button sometimes ignores programmatic JS clicks, and its selector drifts between UI versions (`data-testid=send-button` existed, then disappeared in favor of `aria-label="发送"`). A real keypress works across both.
+
+**Then verify the send actually happened — never trust the click/keypress alone.** A send is confirmed only when BOTH hold within a few seconds:
+
+1. The composer emptied: `document.querySelector('#prompt-textarea').innerText.trim().length` dropped from a large number to ~0.
+2. A new user message appeared, or the URL changed to `https://chatgpt.com/c/<uuid>`.
+
+```bash
+osascript <<'AS'
+tell application "Google Chrome" to execute (active tab of front window) javascript "var c=document.querySelector('#prompt-textarea'); JSON.stringify({len: c ? c.innerText.trim().length : -1, url: location.href})"
+AS
+```
+
+If the composer still holds the full prompt, nothing was sent: re-focus the composer and press Return again. Do NOT proceed to polling while the text is still in the composer — polling a message that was never sent burns minutes on a generation that will never start.
 
 ### 5. Poll until generation truly finishes
 
-GPT streams its reply — extracting too early yields a truncated answer. Poll for the stop button to disappear:
+GPT streams its reply — extracting too early yields a truncated answer. **Do NOT judge "done" by the presence of a stop button**: those selectors drift with UI updates, and a stale selector makes every poll read `idle` instantly, so the loop exits before generation even starts and you extract the previous turn's reply. (This exact failure burned a full 7 minutes once.)
+
+Poll on **reply text-length stability** instead — it depends only on the message container, which is stable:
 
 ```bash
+last=-1; stable=0
 for i in $(seq 1 60); do
-  state=$(osascript <<'AS'
-tell application "Google Chrome" to execute (active tab of front window) javascript "document.querySelector('[data-testid=stop-button]') ? 'busy' : 'idle'"
+  len=$(osascript <<'AS'
+tell application "Google Chrome" to execute (active tab of front window) javascript "var ms=document.querySelectorAll('[data-message-author-role=assistant]'); ms.length ? ms[ms.length-1].innerText.length : 0"
 AS
 )
-  [ "$state" = "idle" ] && break
+  [ "$len" = "$last" ] && [ "$len" != "0" ] && stable=$((stable+1)) || stable=0
+  last=$len
+  [ $stable -ge 3 ] && break   # same length 3 polls in a row (~15s) → done
   sleep 5
 done
+echo "final length: $last"
 ```
 
-Then double-check stability: extract the reply twice with a ~10 second gap and confirm the two extracts are identical. Use a ~5 minute overall timeout; if exceeded, report the state to the user rather than guessing.
+Two guards on top of that:
+
+- **Sanity-check the length.** If the "finished" reply is the same length as before your question was sent, generation probably never started — go back to step 4's send verification instead of extracting.
+- **Cross-check with the stop button when it exists** (optional): if `[data-testid=stop-button]` is present, still busy — keep polling even if length looks stable.
+
+Overall timeout ~5 minutes; if exceeded, report the state to the user rather than guessing.
 
 ### 6. Extract the reply and the conversation URL
 
@@ -154,11 +178,11 @@ If the extract is `NO_REPLY` or clearly truncated, go back to step 5 and re-poll
 | Element | Selector | Notes |
 |---|---|---|
 | Composer | `#prompt-textarea` | ProseMirror contenteditable; paste, don't inject |
-| Send button | `[data-testid=send-button]` | Fallback: `key code 36` (Return) after focusing composer |
-| Stop button (generating) | `[data-testid=stop-button]` | Present while streaming |
-| Assistant message | `[data-message-author-role=assistant]` | Take the last one's `innerText` |
+| Send button | `[data-testid=send-button]` or `[aria-label="发送"]` | Drifts between UI versions — **prefer keyboard Return after focusing composer**; never let a missing button silently pass |
+| Stop button (generating) | `[data-testid=stop-button]` | Optional cross-check only; never the sole done-signal |
+| Assistant message | `[data-message-author-role=assistant]` | Take the last one's `innerText`; its `innerText.length` drives the stability poll |
 
-Selectors drift with UI updates. If one returns null, probe the DOM for candidates first (e.g. `document.querySelectorAll('[contenteditable=true]').length`) before concluding something is broken.
+Selectors drift with UI updates. If one returns null, probe the DOM for candidates first (e.g. `document.querySelectorAll('[contenteditable=true]').length`) before concluding something is broken — and make sure a null selector fails loudly, not as a fake success.
 
 ## Troubleshooting
 
@@ -166,3 +190,4 @@ Selectors drift with UI updates. If one returns null, probe the DOM for candidat
 - **Keystroke paste does nothing:** the terminal lacks Accessibility permission (System Settings → Privacy & Security → Accessibility).
 - **Cloudflare / captcha wall:** pause, ask the user to complete it in Chrome, re-verify the composer, continue.
 - **Reply looks stale:** make sure you didn't grab an assistant message from an earlier turn — always take the *last* `[data-message-author-role=assistant]` node and confirm the URL changed to a `/c/<uuid>` conversation.
+- **Poll exits instantly / reply identical to last turn:** the send never happened (composer still full) or the completion selector silently matched nothing. Re-verify the composer length first (step 4), then re-poll with the text-length stability loop (step 5) — never trust a bare button-presence check.
