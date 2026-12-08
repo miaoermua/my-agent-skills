@@ -1,6 +1,6 @@
 ---
 name: ask-gpt-via-chrome
-description: "Delegate a prompt to ChatGPT inside the user's logged-in Chrome: gather local context (e.g. git/gh issues), write it into the chatgpt.com composer and send, poll until generation actually finishes, extract the full reply plus the conversation URL, then persist/summarize the answer in the workspace — use when the user asks to 问 GPT / 去我 chrome 里问 chatgpt / 拿去问问 GPT or wants their ChatGPT account's second opinion on something."
+description: "Delegate a prompt to ChatGPT inside the user's logged-in Chrome: gather local context (e.g. git/gh issues), write it into the chatgpt.com composer and send, poll until generation actually finishes, extract the full reply plus the conversation URL, then persist/summarize the answer in the workspace. Use this skill whenever the user says 问 GPT / 问问 ChatGPT / 拿去问问 GPT / 'ask GPT', or wants a second opinion from their own ChatGPT account on plans, designs, bugs, or decisions — even if they never explicitly say 'via Chrome' or 'ask ChatGPT online'. Do not answer such requests from the local model alone when the user's ChatGPT session is available."
 allowed-tools:
   - Bash
   - Read
