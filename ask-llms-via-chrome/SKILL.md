@@ -1,6 +1,6 @@
 ---
 name: ask-llms-via-chrome
-description: "Ask 豆包/DeepSeek/Gemini/千问 in the user's logged-in Chrome tabs to get free multi-model answers for comparison. Default is SINGLE-model (only the one the user names); run multiple providers only when the user explicitly wants a cross-model comparison. Reuse each provider's existing conversation for follow-ups; only start a new conversation for a large/new project to avoid context pollution. Independent of ask-gpt-via-chrome (ChatGPT)."
+description: "Ask 豆包/DeepSeek/Gemini/千问 in the user's logged-in Chrome tabs to get free multi-model answers for comparison. Default is SINGLE-model (only the one the user names); run multiple providers only when the user explicitly wants a cross-model comparison. Reuse each provider's existing conversation for follow-ups; only start a new conversation for a large/new project to avoid context pollution. Use this skill whenever the user names any of these providers (问 DeepSeek / 问问豆包 / 让千问看看 / ask Gemini), or asks for a cross-model comparison / 多家对比 / 横向比较, even without saying 'via Chrome'. Independent of ask-gpt-via-chrome (ChatGPT) — never route those requests here."
 allowed-tools:
   - Bash
   - Read
@@ -45,7 +45,7 @@ end tell
 AS
 ```
 
-Then activate that provider's tab before driving it (see "Tab targeting" in ask-gpt-via-chrome).
+Then activate that provider's tab before driving it: match tabs by the URL prefix above, set it as `active tab index` of its window, and re-run this matching right before every paste — never assume a tab stayed active across steps.
 
 ## Requirements (check silently)
 
