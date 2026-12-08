@@ -91,24 +91,30 @@ tell application "Google Chrome" to execute (active tab of front window) javascr
 AS
 ```
 
-Verify the text landed (`document.activeElement.innerText.trim().length > 0`) and the message was sent (URL/composer change) before polling.
+Verify the text landed (`document.activeElement.innerText.trim().length > 0`), then **verify the send actually happened before polling**: within a few seconds the composer must empty out (length drops back to ~0) or a new user message must appear. If the prompt is still sitting in the composer, nothing was sent — some providers ignore programmatic `.click()`; re-focus the composer and press Return (`keystroke return`) instead, then re-verify. Never poll while the prompt is still in the composer.
 
 ### 4. Poll until generation finishes
 
-Each provider differs; generic approach — look for a stop/regenerate button or a streaming indicator, poll every 5s up to ~5 min:
+**Do NOT poll on stop/loading button selectors** — e.g. `[class*=loading]` once matched Gemini's permanent body class `enable-lm-loading-animation`, a page-framework animation that is always present, so every poll read `busy` forever. Button/class selectors drift and false-positive across providers.
+
+Poll on **reply text-length stability** of the provider's message container instead (selector from step 5 below), every 5s up to ~5 min:
 
 ```bash
+last=-1; stable=0
 for i in $(seq 1 60); do
-  state=$(osascript <<'AS'
-tell application "Google Chrome" to execute (active tab of front window) javascript "document.querySelector('[class*=stop], [class*=loading], button[aria-label*=停止]') ? 'busy' : 'idle'"
+  len=$(osascript <<'AS'
+tell application "Google Chrome" to execute (active tab of front window) javascript "var ms=document.querySelectorAll('<provider-message-selector>'); ms.length ? ms[ms.length-1].innerText.length : 0"
 AS
 )
-  [ "$state" = "idle" ] && break
+  [ "$len" = "$last" ] && [ "$len" != "0" ] && stable=$((stable+1)) || stable=0
+  last=$len
+  [ $stable -ge 3 ] && break   # same length 3 polls in a row (~15s) → done
   sleep 5
 done
+echo "final length: $last"
 ```
 
-Confirm stability by extracting twice ~10s apart and diffing.
+If a provider's "finished" reply has the same length as before sending, generation likely never started — go back and verify the composer emptied (step 3). Confirm final stability by extracting twice ~10s apart and diffing.
 
 ### 5. Extract the reply
 
