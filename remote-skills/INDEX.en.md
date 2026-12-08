@@ -38,3 +38,48 @@ This folder holds an **index only** — no skill content is vendored here. The s
   git clone --depth 1 https://github.com/anthropics/skills /tmp/anthropic-skills
   cp -R /tmp/anthropic-skills/skills/skills/<skill-name> ~/.config/alma/skills/<skill-name>
   ```
+
+## mx-space skills (official + innei)
+
+Agent skills for the Mix Space ecosystem, from two remote repos. **Note**: most official skills target the core backend (NestJS / Drizzle); only a few are useful for frontend/theme maintenance.
+
+### mx-space/core official (`.claude/skills/`)
+
+Repo: https://github.com/mx-space/core (skills live in `.claude/skills/`; also browsable on [skills.sh](https://skills.sh/mx-space/core))
+
+Useful for **frontend/theme maintenance**:
+
+- `mx-core-local-auth` — creates a short-lived local owner session when UI/API verification hits a login gate, 401, or `AUTH_NOT_LOGGED_IN`; remove it after verification (local dev database only)
+- `api-conventions` — Mix Space API design conventions (`@ApiController`, `@Auth`, etc.); an authoritative reference for contract / data-shape checks
+- `zod-patterns` — Zod schema patterns for the Mix Space project (DTOs, request validation); pairs with api-conventions
+- `mxs-cli-ai-author` — inspect/draft/publish/manage blog content via `packages/cli` or the `mxs` binary
+
+Core-backend skills, mostly irrelevant for frontend maintenance: `create-module`, `create-e2e-test`, `run-test`, `release-core`, `mx-pg-controller-migration`, `mx-migration-author`, `mx-review`.
+
+On-demand use:
+
+```sh
+# Official route (skills.sh)
+npx skills add https://github.com/mx-space/core --skill mx-core-local-auth
+# Or clone the repo and pick from .claude/skills/<name>
+git clone --depth 1 https://github.com/mx-space/core /tmp/mx-core
+cp -R /tmp/mx-core/.claude/skills/<skill-name> ~/.config/alma/skills/<skill-name>
+```
+
+### innei/skill (personal, battle-tested)
+
+Repo: https://github.com/innei/skill (skills grouped under automation / content / infrastructure / research / writing)
+
+Possibly useful for **frontend maintenance**:
+
+- `automation/react-rerender-audit` — audits excessive React re-renders by measuring render counts from the outside ("everything re-renders" perf problems)
+- `infrastructure/ci-smoke-needs-real-deps` — fixes CI smoke tests that fail because external deps (PostgreSQL/Redis etc.) are missing from the pipeline
+- `infrastructure/mx-space-remote-translation-audit` — audits translation data on a remote deployment (ssh + docker exec into Postgres); requires your own mx-space instance
+- `infrastructure/mx-space-remote-db-access` — database access for a remote mx-space instance; narrow use case
+
+On-demand use:
+
+```sh
+git clone --depth 1 https://github.com/innei/skill /tmp/innei-skill
+cp -R /tmp/innei-skill/skills/infrastructure/mx-space-remote-db-access ~/.config/alma/skills/
+```

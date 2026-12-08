@@ -39,3 +39,48 @@
   cp -R /tmp/anthropic-skills/skills/skills/<skill-name> ~/.config/alma/skills/<skill-name>
   ```
 
+## mx-space skills（官方 + innei）
+
+Mix Space 生态相关的 agent skills，来自两个远程仓库。**注意**：官方仓库大部分 skill 面向 core 后端（NestJS / Drizzle），维护前端主题时只有一小部分有用。
+
+### mx-space/core 官方（`.claude/skills/`）
+
+仓库：https://github.com/mx-space/core （skills 位于 `.claude/skills/`，也可经 [skills.sh](https://skills.sh/mx-space/core) 浏览）
+
+对**前端/主题维护**有帮助的：
+
+- `mx-core-local-auth` — 本地验证 UI/API 遇到登录墙 / 401 / `AUTH_NOT_LOGGED_IN` 时，创建临时 owner session，验证完删除（仅限本地开发库）
+- `api-conventions` — Mix Space API 设计约定（`@ApiController`、`@Auth` 等），核对契约/数据形状时的权威参考
+- `zod-patterns` — Mix Space 项目的 Zod schema 模式（DTO、请求校验），与 api-conventions 配套
+- `mxs-cli-ai-author` — 通过 `packages/cli` 或 `mxs` 二进制检查/起草/发布/管理博客内容
+
+面向 core 后端工程、前端维护基本用不上的：`create-module`、`create-e2e-test`、`run-test`、`release-core`、`mx-pg-controller-migration`、`mx-migration-author`、`mx-review`。
+
+按需使用：
+
+```sh
+# 官方方式（skills.sh）
+npx skills add https://github.com/mx-space/core --skill mx-core-local-auth
+# 或直接克隆仓库取 .claude/skills/<name>
+git clone --depth 1 https://github.com/mx-space/core /tmp/mx-core
+cp -R /tmp/mx-core/.claude/skills/<skill-name> ~/.config/alma/skills/<skill-name>
+```
+
+### innei/skill（个人踩坑积累）
+
+仓库：https://github.com/innei/skill （skills 按 automation / content / infrastructure / research / writing 分类）
+
+对**前端维护**可能有用的：
+
+- `automation/react-rerender-audit` — React 页面过度重渲染的审计方法，从外部测量渲染次数（"什么都跟着重渲染"的性能问题）
+- `infrastructure/ci-smoke-needs-real-deps` — CI 冒烟测试因缺少外部依赖（PostgreSQL/Redis 等）起不来的修法
+- `infrastructure/mx-space-remote-translation-audit` — 审计远端部署的翻译数据（ssh + docker exec 进 Postgres），需要自己部署的 mx-space 实例
+- `infrastructure/mx-space-remote-db-access` — 远端 mx-space 实例的数据库访问，场景较窄
+
+按需使用：
+
+```sh
+git clone --depth 1 https://github.com/innei/skill /tmp/innei-skill
+cp -R /tmp/innei-skill/skills/infrastructure/mx-space-remote-db-access ~/.config/alma/skills/
+```
+
