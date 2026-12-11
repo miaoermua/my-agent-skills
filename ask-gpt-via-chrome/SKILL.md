@@ -1,82 +1,102 @@
 ---
 name: ask-gpt-via-chrome
-description: "Delegate a prompt to ChatGPT inside the user's logged-in Chrome: gather local context (e.g. git/gh issues), write it into the chatgpt.com composer and send, poll until generation actually finishes, extract the full reply plus the conversation URL, then persist/summarize the answer in the workspace. Use this skill whenever the user says 问 GPT / 问问 ChatGPT / 拿去问问 GPT / 'ask GPT', or wants a second opinion from their own ChatGPT account on plans, designs, bugs, or decisions — even if they never explicitly say 'via Chrome' or 'ask ChatGPT online'. Do not answer such requests from the local model alone when the user's ChatGPT session is available."
+description: "Delegate a prompt to ChatGPT inside the user's logged-in Chrome across Alma's Chrome Relay, poll until generation finishes, extract the full reply plus the conversation URL, then summarize/persist the answer. Can continue an existing conversation by its chatgpt.com/c/<uuid> link, and automatically bounces to the summary-carrying 接续 chat when a thread hits the context limit. Use whenever the user says 问 GPT / 问问 ChatGPT / 拿去问问 GPT / 'ask GPT', or wants a second opinion from their own ChatGPT account on plans, designs, bugs, or decisions — even if they never say 'via Chrome' or 'ask ChatGPT online'. Do not answer such requests from the local model alone when the user's ChatGPT session is available."
 allowed-tools:
   - Bash
   - Read
   - Write
 ---
 
-# Ask GPT via the user's Chrome
+# Ask GPT via the user's Chrome (Alma Chrome Relay)
 
-Drive the user's own logged-in ChatGPT session in Google Chrome to get a second opinion, then summarize and persist the result. Never open an incognito window, a fresh profile, or call the API — the whole point is the user's own account and history.
+Drive the user's own logged-in ChatGPT tab through **`alma browser`** (the Chrome Relay extension). Never open incognito, a fresh profile, a headless browser, or call an API — the point is the user's own account and history.
 
-**Requirements (check silently, stop and tell the user if missing):** macOS, Google Chrome, user logged into chatgpt.com, Chrome's *View → Developer → Allow JavaScript from Apple Events* enabled, and Accessibility permission granted to the terminal for `System Events` keystrokes.
+**Why not osascript:** `execute javascript` from AppleScript needs Chrome's *Allow JavaScript from Apple Events* toggle (Chrome updates silently reset it) plus Accessibility permission for keystrokes. That path died and is not the way to do this anymore. Do **not** fall back to it.
+
+**Safari is not an option** (no relay bridge there), and a **headless/agent browser is useless** here (no logged-in cookies → login wall).
+
+## Requirements
+
+- Relay connected: `alma browser status` → `"connected": true`. If false, tell the user the Chrome Relay extension needs to be connected — do not try workarounds.
+- User logged into chatgpt.com in Chrome. If the composer probe fails, stop and ask them to log in / pass Cloudflare in that tab. Never bypass a login or captcha wall.
+
+## Selectors (current ChatGPT web UI, verified 2026-12-11)
+
+| Element | Selector | Notes |
+|---|---|---|
+| Composer | `[contenteditable=true]` | ProseMirror. `#prompt-textarea` **no longer exists** — never use it |
+| Assistant turn | `[data-conversation-role=assistant]` | Take the last one; also `[data-final-response]` works |
+| User turn | `[data-conversation-role=user]` | For sanity checks |
+| Send | keyboard Enter via `alma browser type ... --enter` | Old `[data-testid=send-button]` is gone |
+
+`[data-message-author-role]`, `#prompt-textarea`, `.markdown`, `article` are all **gone** — class names are now hashed. If a selector returns null, probe before concluding it's broken:
+
+```bash
+alma browser eval "$TAB" "JSON.stringify({eds:document.querySelectorAll('[contenteditable=true]').length, roles:[...document.querySelectorAll('[data-conversation-role]')].map(e=>e.dataset.conversationRole)})"
+```
 
 ## Workflow
 
+### 0. Resolve the tab
+
+```bash
+find_tab() { alma browser tabs | awk -v p="$1" '/^ *\[[0-9]+\]/ {s=$0; sub(/^ *\[/,"",s); sub(/\].*/,"",s); id=s; next} index($0,p) && id {print id; exit}'; }
+# a blank chat is only the tab whose URL is exactly the root — never an old conversation
+TAB=$(alma browser tabs | awk '/^ *\[[0-9]+\]/ {s=$0; sub(/^ *\[/,"",s); sub(/\].*/,"",s); id=s; next} $1=="https://chatgpt.com/" && id {print id; exit}')
+if [ -z "$TAB" ]; then alma browser open "https://chatgpt.com/" >/dev/null; sleep 6; TAB=$(alma browser tabs | awk '/^ *\[[0-9]+\]/ {s=$0; sub(/^ *\[/,"",s); sub(/\].*/,"",s); id=s; next} $1=="https://chatgpt.com/" && id {print id; exit}'); fi
+echo "tab=$TAB"
+```
+
+Default to a **fresh chat** (`chatgpt.com` root) with a clean context; reuse an existing `/c/<uuid>` conversation only when the user is following up there.
+
+`alma browser` drives background tabs fine — no need to activate/focus the window, so the user's screen isn't yanked around.
+
+**Continuing an existing conversation** (user pastes a `chatgpt.com/c/<uuid>` link, or says 接着上次那个聊):
+
+```bash
+CHAT_URL="https://chatgpt.com/c/<uuid>"
+TAB=$(alma browser tabs | awk -v p="$CHAT_URL" '/^ *\[[0-9]+\]/ {s=$0; sub(/^ *\[/,"",s); sub(/\].*/,"",s); id=s; next} index($0,p) && id {print id; exit}')
+if [ -z "$TAB" ]; then alma browser open "$CHAT_URL" >/dev/null; sleep 7; TAB=$(alma browser tabs | awk -v p="$CHAT_URL" '/^ *\[[0-9]+\]/ {s=$0; sub(/^ *\[/,"",s); sub(/\].*/,"",s); id=s; next} index($0,p) && id {print id; exit}'); fi
+```
+
+Important: multiple tabs can already show the same conversation (the user's own + one you opened). The awk returns the **first** match, which may be a duplicate — it jumps to the same conversation, so content is identical; just don't open a third one.
+
+### 0b. Context-full wall: bounce to a 接续 chat
+
+Long conversations hit the free-tier context ceiling and show a banner: *上下文窗口已达上限 … 开启新聊天，并带入自动生成的当前对话摘要*. GPT blocks further turns there, so **before typing**, detect it and click that banner's 新聊天 button — the resulting chat inherits an auto-summary of the old thread (that's the "规整" continuation the user wants; don't silently open a blank chat instead).
+
+```bash
+# detect
+alma browser eval "$TAB" "document.body.innerText.includes('上下文窗口已达上限')"   # → true/false
+```
+
+If true, tag the banner's button, then click it with a real CDP click (trusted; JS `.click()` is less reliable):
+
+```bash
+alma browser eval "$TAB" "var h=[...document.querySelectorAll('div')].filter(e=>e.innerText&&e.innerText.includes('上下文窗口已达上限')&&e.querySelector('button')).pop(); var b=[...h.querySelectorAll('button')].find(x=>x.innerText.trim()==='新聊天'); b.setAttribute('data-alma-pick','1'); 'tagged:'+(!!b)"
+alma browser click "$TAB" '[data-alma-pick="1"]'
+sleep 6
+alma browser eval "$TAB" "JSON.stringify({url:location.href, ok:document.body.innerText.includes('接续自之前'), composer:!!document.querySelector('[contenteditable=true]'), stillFull:document.body.innerText.includes('上下文窗口已达上限')})"
+```
+
+Expect `ok: true`, `stillFull: false`, composer present. The new URL may be `/c/<uuid>` **or** `local-chatgpt:<uuid>` (local conversation) — both fine, match tabs by origin, not by URL shape. Then continue from step 2 (compose + type) on the same `TAB`; the summary is already in context, so don't re-paste the old discussion.
+
+Other quota walls (e.g. 达到免费额度上限 / 请稍后再试 with a timer) are **not** fixable this way: stop and tell the user the account needs to wait or upgrade. Never retry-spam a rate-limited account.
+
 ### 1. Gather local context first
 
-Never send GPT a bare "what should I do" — collect the actual material with Bash before touching Chrome:
+Never send a bare "what should I do" — collect the material with Bash first:
 
 ```bash
 gh issue list --state open --limit 50
-gh issue view <number>          # full body of the relevant issue(s)
 gh issue view <number> --comments
 ```
 
-For non-repo questions, pull the relevant file excerpts, logs, or command output instead. Trim to essentials (target the paste at under ~10k chars) and **strip any secrets/tokens** from the context before sending it to a third-party site.
+For non-repo questions, pull the relevant file excerpts, logs, or command output. Trim to ~10k chars and **strip secrets/tokens** before sending to a third-party site.
 
-### 2. Find or open chatgpt.com in Chrome
+### 2. Compose the prompt
 
-```bash
-osascript <<'AS'
-tell application "Google Chrome"
-  activate
-  if (count of windows) = 0 then make new window
-  set found to false
-  repeat with w in windows
-    set i to 1
-    repeat with t in tabs of w
-      if URL of t starts with "https://chatgpt.com" then
-        set found to true
-        set active tab index of w to i
-        set index of w to 1
-        exit repeat
-      end if
-      set i to i + 1
-    end repeat
-    if found then exit repeat
-  end repeat
-  if not found then
-    tell front window
-      make new tab with properties {URL:"https://chatgpt.com/"}
-      set active tab index to count of tabs
-    end tell
-    delay 3
-  end if
-  return URL of active tab of front window
-end tell
-AS
-```
-
-Default to a **fresh chat** (chatgpt.com root) so the context is clean; only continue an existing conversation if the user asked to follow up there.
-
-Confirm the user is logged in by checking the composer exists:
-
-```bash
-osascript <<'AS'
-tell application "Google Chrome" to execute (active tab of front window) javascript "!!document.querySelector('#prompt-textarea')"
-AS
-```
-
-If this returns `false` (login page, Cloudflare check, or captcha), stop and ask the user to log in / complete the check, then re-verify. Do not attempt to bypass it.
-
-### 3. Compose the prompt
-
-Structure it as: **context dump → the actual question → requested output format.** For planning requests, explicitly ask for a prioritized, dependency-ordered plan (phases, priority labels, effort estimates) so the reply is actionable. Write the prompt in the user's language if they've been working in it.
-
-Write the prompt to a temp file, review it, then load it into the clipboard:
+Structure: **context dump → the actual question → requested output format.** For planning asks, explicitly request a prioritized, dependency-ordered plan (phases, priorities, effort). Write in the user's language.
 
 ```bash
 cat > /tmp/gpt_prompt.txt <<'EOF'
@@ -86,108 +106,68 @@ Here is the context:
 My question:
 <question>
 
-Please respond with: <desired format, e.g. a phased plan with priorities>
+Please respond with: <format>
 EOF
-cat /tmp/gpt_prompt.txt | pbcopy
 ```
 
-### 4. Paste and send
+Audit `/tmp/gpt_prompt.txt` once before sending — a wrong or stale paste costs a full turn.
 
-The composer is a ProseMirror `contenteditable` — setting `textContent` via JS often doesn't register with React. **Always paste via clipboard instead of typing or injecting text:**
+### 3. Type and send
 
 ```bash
-osascript <<'AS'
-tell application "Google Chrome"
-  activate
-  execute (active tab of front window) javascript "document.querySelector('#prompt-textarea').focus()"
-end tell
-delay 0.5
-tell application "System Events" to keystroke "v" using command down
-delay 1
-tell application "System Events" to keystroke return
-AS
+alma browser type "$TAB" "[contenteditable=true]" "$(cat /tmp/gpt_prompt.txt)" --enter
 ```
 
-**Send with the keyboard (Return), not `element.click()`** — ChatGPT's send button sometimes ignores programmatic JS clicks, and its selector drifts between UI versions (`data-testid=send-button` existed, then disappeared in favor of `aria-label="发送"`). A real keypress works across both.
+`alma browser type` dispatches real CDP key/input events, so it drives ProseMirror reliably (JS `textContent` injection does not). Multi-line text is fine; expect `innerText` to show extra blank lines between paragraphs — that's serialization, not corruption. Keep the prompt to single-newline paragraphs if you care about compactness.
 
-**Then verify the send actually happened — never trust the click/keypress alone.** A send is confirmed only when BOTH hold within a few seconds:
+### 4. Verify the send actually happened (never skip)
 
-1. The composer emptied: `document.querySelector('#prompt-textarea').innerText.trim().length` dropped from a large number to ~0.
-2. A new user message appeared, or the URL changed to `https://chatgpt.com/c/<uuid>`.
+A send counts as done only when the composer emptied **and** the URL became a conversation:
 
 ```bash
-osascript <<'AS'
-tell application "Google Chrome" to execute (active tab of front window) javascript "var c=document.querySelector('#prompt-textarea'); JSON.stringify({len: c ? c.innerText.trim().length : -1, url: location.href})"
-AS
+alma browser eval "$TAB" "JSON.stringify({len:document.querySelector('[contenteditable=true]').innerText.trim().length, url:location.href})"
 ```
 
-If the composer still holds the full prompt, nothing was sent: re-focus the composer and press Return again. Do NOT proceed to polling while the text is still in the composer — polling a message that was never sent burns minutes on a generation that will never start.
+Expect `len` ~0 and `/c/<uuid>` in `url`. If the composer still holds the prompt, re-run the type step (or click send via `alma browser click "$TAB" 'button[aria-label*=发送], button[aria-label*=Send]'`). Do **not** start polling while the text is still in the composer — you'd burn minutes on a generation that never started.
 
-### 5. Poll until generation truly finishes
+### 5. Poll on reply length stability
 
-GPT streams its reply — extracting too early yields a truncated answer. **Do NOT judge "done" by the presence of a stop button**: those selectors drift with UI updates, and a stale selector makes every poll read `idle` instantly, so the loop exits before generation even starts and you extract the previous turn's reply. (This exact failure burned a full 7 minutes once.)
-
-Poll on **reply text-length stability** instead — it depends only on the message container, which is stable:
+Never judge "done" by a stop button (that selector drifts and makes every poll read idle instantly). Poll the assistant turn's text length:
 
 ```bash
 last=-1; stable=0
 for i in $(seq 1 60); do
-  len=$(osascript <<'AS'
-tell application "Google Chrome" to execute (active tab of front window) javascript "var ms=document.querySelectorAll('[data-message-author-role=assistant]'); ms.length ? ms[ms.length-1].innerText.length : 0"
-AS
-)
+  len=$(alma browser eval "$TAB" "var m=document.querySelectorAll('[data-conversation-role=assistant]'); m.length?m[m.length-1].innerText.trim().length:0")
   [ "$len" = "$last" ] && [ "$len" != "0" ] && stable=$((stable+1)) || stable=0
   last=$len
   [ $stable -ge 3 ] && break   # same length 3 polls in a row (~15s) → done
   sleep 5
 done
-echo "final length: $last"
+echo "final len: $last"
 ```
 
-Two guards on top of that:
+Guard: if the final length equals the pre-send length, generation most likely never started — go back to step 4. Overall timeout ~5 min; report state instead of guessing past that.
 
-- **Sanity-check the length.** If the "finished" reply is the same length as before your question was sent, generation probably never started — go back to step 4's send verification instead of extracting.
-- **Cross-check with the stop button when it exists** (optional): if `[data-testid=stop-button]` is present, still busy — keep polling even if length looks stable.
-
-Overall timeout ~5 minutes; if exceeded, report the state to the user rather than guessing.
-
-### 6. Extract the reply and the conversation URL
+### 6. Extract and confirm it's new
 
 ```bash
-osascript <<'AS' > /tmp/gpt_reply.txt
-tell application "Google Chrome" to execute (active tab of front window) javascript "var ms=document.querySelectorAll('[data-message-author-role=assistant]'); ms.length ? ms[ms.length-1].innerText : 'NO_REPLY'"
-AS
+alma browser eval "$TAB" "var m=document.querySelectorAll('[data-conversation-role=assistant]'); m.length?m[m.length-1].innerText.trim():'NO_REPLY'" > /tmp/gpt_reply.txt
+alma browser eval "$TAB" "location.href"
 ```
 
-Use the **Read** tool on `/tmp/gpt_reply.txt` (not raw Bash output) to consume long replies. Grab the permalink:
+Read `/tmp/gpt_reply.txt` with the **Read** tool for long replies (don't dump it as Bash output). Strip the leading `ChatGPT 说：` label. If it's `NO_REPLY` or the URL didn't change, re-poll instead of extracting a stale turn.
 
-```bash
-osascript -e 'tell application "Google Chrome" to return URL of active tab of front window'
-```
+### 7. Deliver
 
-If the extract is `NO_REPLY` or clearly truncated, go back to step 5 and re-poll.
-
-### 7. Deliver: summarize in chat, persist to workspace
-
-- Give the user a **condensed summary** of the reply — key recommendations, any table/phase structure, and the caveats GPT emphasized. Don't make them read the raw dump; include the chatgpt.com permalink for the full text.
-- Persist the actionable output to the workspace with **Write**: a sensibly named markdown file (e.g. `docs/<topic>-plan.md`) with `- [ ]` checkboxes for each task so it can be executed directly, plus a short header noting the source conversation URL and date.
-- Close by offering the obvious next step (e.g. "want me to turn these into GitHub sub-issues?").
-
-## Selector cheat sheet
-
-| Element | Selector | Notes |
-|---|---|---|
-| Composer | `#prompt-textarea` | ProseMirror contenteditable; paste, don't inject |
-| Send button | `[data-testid=send-button]` or `[aria-label="发送"]` | Drifts between UI versions — **prefer keyboard Return after focusing composer**; never let a missing button silently pass |
-| Stop button (generating) | `[data-testid=stop-button]` | Optional cross-check only; never the sole done-signal |
-| Assistant message | `[data-message-author-role=assistant]` | Take the last one's `innerText`; its `innerText.length` drives the stability poll |
-
-Selectors drift with UI updates. If one returns null, probe the DOM for candidates first (e.g. `document.querySelectorAll('[contenteditable=true]').length`) before concluding something is broken — and make sure a null selector fails loudly, not as a fake success.
+- Condensed summary: key recommendations, any phase/priority structure, caveats GPT raised. Include the permalink for the full text.
+- Persist actionable output with **Write** (e.g. `docs/<topic>-plan.md`) with `- [ ]` checkboxes and a header noting source URL + date.
+- Offer the obvious next step.
 
 ## Troubleshooting
 
-- **`execute javascript` errors or returns nothing:** *Allow JavaScript from Apple Events* is off — tell the user to enable it under View → Developer, then retry.
-- **Keystroke paste does nothing:** the terminal lacks Accessibility permission (System Settings → Privacy & Security → Accessibility).
-- **Cloudflare / captcha wall:** pause, ask the user to complete it in Chrome, re-verify the composer, continue.
-- **Reply looks stale:** make sure you didn't grab an assistant message from an earlier turn — always take the *last* `[data-message-author-role=assistant]` node and confirm the URL changed to a `/c/<uuid>` conversation.
-- **Poll exits instantly / reply identical to last turn:** the send never happened (composer still full) or the completion selector silently matched nothing. Re-verify the composer length first (step 4), then re-poll with the text-length stability loop (step 5) — never trust a bare button-presence check.
+- **`connected: false`** — relay extension isn't attached. Say so; don't invent an osascript fallback.
+- **Composer selector null** — login page / Cloudflare / captcha, or a UI redesign. Probe the DOM, then ask the user to clear the wall in that tab.
+- **Wrong tab** — always re-resolve `TAB` before typing; pasting into the wrong conversation pollutes history.
+- **Typed but not sent** — Enter may be swallowed right after a tab finishes loading; wait ~2s and retry once.
+- **Stale reply** — always take the **last** `[data-conversation-role=assistant]` and verify the URL changed to `/c/<uuid>`.
+- **Context full** — the 新聊天 button in the 上下文窗口已达上限 banner produces a 接续 chat with an auto-summary; always prefer it over a blank new chat so the discussion stays coherent.
